@@ -176,8 +176,12 @@ body.is-loading { overflow: hidden; }
 .intro.is-3d .intro__seal:hover,
 .intro.is-3d .intro__seal:focus-visible { transform: none; filter: none; }
 .intro.is-live { background: transparent; }
-/* the envelope slides away first, then the intro lets go */
-body:not(.is-loading) .intro.is-live { transition: opacity 400ms var(--ease-out) 800ms, visibility 0s linear 1200ms; }
+/* drag to spin it, two fingers to move it, pull the cord to undo it */
+.intro.is-3d { touch-action: none; cursor: grab; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.intro.is-3d.is-dragging { cursor: grabbing; }
+.intro.is-3d .intro__seal { cursor: inherit; }
+/* the blurred home page has filled the screen: it comes into focus */
+body:not(.is-loading) .intro.is-live { transition: opacity 700ms var(--ease-out), visibility 0s linear 700ms; }
 
 /* The ox (off the intro for now, kept for later): it walked in the bottom-right corner */
 .intro__ox {
@@ -195,7 +199,8 @@ body:not(.is-loading) .intro.is-live { transition: opacity 400ms var(--ease-out)
 
 .site-header {
   position: fixed;
-  inset: 0 0 auto 0;
+  /* clear of the notch and the rounded corners, now the page runs edge to edge */
+  inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) auto env(safe-area-inset-left, 0px);
   z-index: 50;
   height: 0;
 }
@@ -204,8 +209,10 @@ body:not(.is-loading) .intro.is-live { transition: opacity 400ms var(--ease-out)
 .site-header::before {
   content: "";
   position: absolute;
-  inset: 0 0 auto 0;
-  height: max(calc(200 * var(--uh)), 112px);
+  top: calc(-1 * env(safe-area-inset-top, 0px));
+  left: calc(-1 * env(safe-area-inset-left, 0px));
+  right: calc(-1 * env(safe-area-inset-right, 0px));
+  height: calc(max(calc(200 * var(--uh)), 112px) + env(safe-area-inset-top, 0px));
   /* An eased fall-off (no hard band): darkest at the very top and thinning
      out along a smooth curve, with the blur fading out the same way. */
   background: linear-gradient(
