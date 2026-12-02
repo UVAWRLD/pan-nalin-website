@@ -60,6 +60,9 @@ void main() {
   float k = smoothstep(uHorizon - 40.0, uHorizon - 400.0, px.y);
   px.x += k * uDrift * sin(uTime * 0.021) + k * uDrift * 0.35 * sin(uTime * 0.013 + px.y * 0.002);
   vec3 c = texture(uSky, skyUv(px)).rgb;
+  // a grain finer than a step of the screen's colour, so the smooth blues
+  // never break into bands
+  c += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
   outColor = vec4(c, 1.0);
 }`;
 

@@ -141,9 +141,12 @@ if not sky_p.exists():
     cv2.imwrite(str(sky_p), lama(P.astype(np.uint8), cv2.dilate((A_all > 0.02).astype(np.uint8), ell(12)) > 0,
                                  max_side=2048, pad=300))
 SKY = cv2.imread(str(sky_p))
-q = [cv2.IMWRITE_WEBP_QUALITY, 92]
-cv2.imwrite(str(OUT / "sky.webp"), SKY, q)
-cv2.imwrite(str(OUT / "sky@half.webp"), cv2.resize(SKY, (W3 // 2, H3 // 2), interpolation=cv2.INTER_AREA), q)
+# the upscaled panorama carries blocky smears in its smooth blues: smooth them
+# out (the clouds and the shore keep their shape), at each size it is shown
+q = [cv2.IMWRITE_WEBP_QUALITY, 95]
+cv2.imwrite(str(OUT / "sky.webp"), cv2.fastNlMeansDenoisingColored(SKY, None, 4, 4, 9, 25), q)
+cv2.imwrite(str(OUT / "sky@half.webp"), cv2.fastNlMeansDenoisingColored(
+    cv2.resize(SKY, (W3 // 2, H3 // 2), interpolation=cv2.INTER_AREA), None, 4, 4, 7, 21), q)
 
 # the horizon: the top of the lake beside the boys
 blue = (P[..., 0] - P[..., 2]) > 20

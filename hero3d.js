@@ -51,7 +51,7 @@ async function start() {
     scene = await createSkyScene(canvas, {
       base: "assets/sky3/", half: small, meshStep: small ? 2 : 1,
       pullFrames: true, closeFill: 0.62, closeMax: 0.66, blurImage: "assets/sky3/sky-blur.webp", maxYaw: 5, maxPitch: 1.5, drift: 1, driftSpeed: 0.3, follow: 1.4,
-      maxPixelRatio: matchMedia("(pointer: coarse)").matches ? 1.6 : 2,   // phones: fewer pixels, steadier frames
+      maxPixelRatio: 2,   // phones too: below 2 the sky and the boys' edges look pixelated
     });
   } catch (error) {
     console.warn("3D hero unavailable, keeping the photo:", error);

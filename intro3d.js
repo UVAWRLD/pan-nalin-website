@@ -34,8 +34,8 @@ const N = 30;                              // flap particles, fold to edge
 const RB = 0.036;                          // button radius
 const DISC_Z = 0.0115;                     // the disc, raised on its stem
 const YT = EDGE_Y + 0.072, YB = EDGE_Y - 0.084;
-const RR = 0.0042;                         // cord radius
-const M = 150;                             // cord particles
+const RR = 0.0026;                         // cord radius: a thin cotton cord
+const M = 300;                             // cord particles
 const SEAL = 0.19, SX = 0.205, SY = EDGE_Y - 0.004, SEAL_H = 0.014;
 const CW = EW - 0.05, CH = 0.9, CY = -EH / 2 + 0.025 + CH / 2;   // the card inside
 const SPIN = 12;                           // seconds a turn
@@ -159,7 +159,7 @@ async function init() {
 
   // ---- how it's held: the float, the user's spin and pan -----------------
   const OMEGA = (2 * Math.PI) / SPIN;
-  const ctl = { yaw: 0, yawV: OMEGA, pitch: 0, pitchV: 0, px: 0, py: 0, pvx: 0, pvy: 0, spin: false, pan: false };
+  const ctl = { yaw: 0, yawV: OMEGA, pitch: 0, pitchV: 0, px: 0, py: 0, pvx: 0, pvy: 0, tx: 0, ty: 0, spin: false, pan: false };
   const face = { on: false, t0: 0, y0: 0, v0: 0, delta: 0, dur: 1 };   // turning to face you
   const fall = { on: false, x: 0, y: 0, z: 0, vy: 0, rx: 0, vrx: 0, rz: 0, vrz: 0 };
   let tau = 0, fA = 1;                                          // time; how much it floats
@@ -189,10 +189,23 @@ async function init() {
       ctl.yaw += ctl.yawV * h;
     }
     if (!ctl.spin) { ctl.pitchV += (-25 * ctl.pitch - 10 * ctl.pitchV) * h; ctl.pitch += ctl.pitchV * h; }
-    if (!ctl.pan) {
+    if (!ctl.pan && seq.on) {
+      // opening: it comes back to the middle of the screen
       ctl.pvx += (-16 * ctl.px - 8 * ctl.pvx) * h; ctl.px += ctl.pvx * h;
       ctl.pvy += (-16 * ctl.py - 8 * ctl.pvy) * h; ctl.py += ctl.pvy * h;
+    } else if (!ctl.pan) {
+      // let go, it glides to a stop where you left it, kept on the screen
+      const fr = Math.exp(-h / 0.35), bx = Math.max(A / 2 - 0.15 * scale, 0), by = Math.max(0.5 - 0.2 * scale, 0);
+      const ox = Math.abs(ctl.px) - bx, oy = Math.abs(ctl.py) - by;
+      ctl.pvx = ctl.pvx * fr - (ox > 0 ? Math.sign(ctl.px) * ox * 60 * h : 0);
+      ctl.pvy = ctl.pvy * fr - (oy > 0 ? Math.sign(ctl.py) * oy * 60 * h : 0);
+      ctl.px += ctl.pvx * h; ctl.py += ctl.pvy * h;
     }
+    if (ctl.pan) { const d = Math.exp(-h / 0.08); ctl.pvx *= d; ctl.pvy *= d; }   // held still, no fling
+    // carried, it swings a little against the way it moves
+    const k = 1 - Math.exp(-h / 0.14);
+    ctl.tx += (Math.max(-0.35, Math.min(0.35, -ctl.pvx * 0.55)) - ctl.tx) * k;
+    ctl.ty += (Math.max(-0.3, Math.min(0.3, -ctl.pvy * 0.4)) - ctl.ty) * k;
     if (fall.on) {
       const g = G_LOCAL * scale;                                // paper: it falls, but the air holds it back
       fall.vy += (-g + 1.4 * fall.vy * fall.vy) * h; fall.y += fall.vy * h;
@@ -207,11 +220,12 @@ async function init() {
   function pose() {
     const { env } = E, t = tau;
     const bob = 0.014 * Math.sin(0.8 * t) + 0.006 * Math.sin(1.9 * t + 1.3);
-    env.position.set(ctl.px + 0.006 * Math.sin(0.37 * t) * fA + fall.x, ctl.py + bob * fA + fall.y, fall.z);
+    // as the card is drawn out the envelope goes down, so the card stays in the middle
+    env.position.set(ctl.px + 0.006 * Math.sin(0.37 * t) * fA + fall.x, ctl.py + bob * fA + fall.y - E.cardSlide * scale, fall.z);
     env.rotation.set(
-      ctl.pitch + (0.07 * Math.sin(0.55 * t + 0.5) + 0.03 * Math.sin(1.3 * t)) * fA + fall.rx,
+      ctl.pitch + ctl.ty + (0.07 * Math.sin(0.55 * t + 0.5) + 0.03 * Math.sin(1.3 * t)) * fA + fall.rx,
       ctl.yaw,
-      (0.05 * Math.sin(0.43 * t + 2) + 0.02 * Math.sin(1.1 * t + 0.3)) * fA + fall.rz,
+      (0.05 * Math.sin(0.43 * t + 2) + 0.02 * Math.sin(1.1 * t + 0.3)) * fA + fall.rz + ctl.tx,
       "YXZ",
     );
     env.updateMatrixWorld(true);
@@ -235,7 +249,7 @@ async function init() {
   function undone() {
     seq.U = tau; seq.on = true;
     startFacing();
-    seq.lift = Math.max(tau + 0.2, face.t0 + face.dur - 0.15);
+    seq.lift = Math.max(tau + 0.35, face.t0 + face.dur - 0.15);
     seq.held = seq.lift + 0.95;
     seq.slide = seq.lift + 0.55;
     seq.fall = seq.slide + 1.0;
@@ -245,30 +259,34 @@ async function init() {
 
   function opening(h) {
     const R = E.rope, S = E.sim;
-    // the hand drawing the cord off
-    // (it works in the envelope's own space, so as the envelope turns to face
-    // you the hand turns with it, and the cord never wraps round an edge)
+    // the hand: it takes the cord's end and carries it round and round the
+    // top button, the way that unwinds it, until it comes free. It works in
+    // the envelope's own space, so it turns with the envelope.
     const a = seq.auto;
     if (a && seq.U < 0 && tau >= a.t0) {
       if (!a.from) { const e = R.end(); a.from = E.env.worldToLocal(V.set(e[0], e[1], e[2])).clone(); E.grab(M - 1, e); }
-      const s = (tau - a.t0) / 1.5, d = 0.95 * easeOut(s);
-      V.set(a.from.x + 0.3 * d, a.from.y - 0.45 * d, a.from.z + 0.85 * d);
+      const t = tau - a.t0, rh = RB * 2.2, zh = E.topZ + 0.025, T0 = 0.45, TURN = 0.45, T1 = T0 + 3 * TURN;
+      if (t < T0) {
+        const u = ease(t / T0);
+        V.set(a.from.x + (rh * Math.cos(-0.3) - a.from.x) * u, a.from.y + (YT + rh * Math.sin(-0.3) - a.from.y) * u, a.from.z + (zh - a.from.z) * u);
+      } else if (t < T1) {
+        const ph = -0.3 + (t - T0) * 2 * Math.PI / TURN;         // round the way that unwinds it
+        R.auto = true; R.release = clamp01((t - T0) / (2.2 * TURN));
+        V.set(rh * Math.cos(ph), YT + rh * Math.sin(ph), zh + 0.008 * Math.sin(ph));
+      } else {
+        const u = easeOut((t - T1) / 0.6), ph = -0.3;               // and away, down and towards you
+        V.set(rh * Math.cos(ph) + 0.05 * u, YT + rh * Math.sin(ph) - 0.25 * u, zh + 0.12 * u);
+        R.release = 1;
+      }
       E.env.localToWorld(V);
       E.pull([V.x, V.y, V.z]);
-      // and keeps on at it, whatever catches
-      R.k = Math.min(R.k, Math.max(1, Math.ceil(E.K_TAIL * (1 - (s - 0.1) / 0.75))));
     }
-    if (seq.U < 0 && R.k <= 6) { R.k = 0; undone(); }        // the last of it slips off the button
+    if (seq.U < 0 && R.off) undone();                         // nothing left round the top button
     if (seq.U < 0) return;
-    // the hand carries the cord away, out of the picture, and lets it go
-    if (a && R.g >= 0) {
-      if (!a.away) a.away = R.finger.slice();
-      const e = tau - seq.U, d = scale * 1.7 * e * e;
-      E.pull([a.away[0] + 0.25 * d, a.away[1] - d, a.away[2] + 0.15 * d]);
-      if (e > 1.1) E.letGo();
-    }
-    // the wax gives: the seal tears off the paper as the flap is tugged
-    if (tau >= seq.lift + 0.07) E.ripSeal();
+    // free, the hand lets the end drop: the cord hangs from the lower button
+    if (a && R.g >= 0 && tau > seq.U + 0.15) E.letGo();
+    // the wax over the flap's edge cracks as the flap is tugged
+    if (tau >= seq.lift + 0.08) E.crack();
     // the flap, lifted by its edge and laid back over the top
     R.closed = tau < seq.lift;
     if (tau >= seq.lift && tau < seq.fall) {
@@ -318,7 +336,7 @@ async function init() {
   function cordAt(x, y, touch) {
     const P = E.rope.P, lim = (touch ? 30 : 20) ** 2;
     let best = -1, bd = lim;
-    for (let i = E.rope.k; i < M; i++) {
+    for (let i = 1; i < M; i++) {
       const [sx, sy] = toScreen(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]);
       const d = (sx - x) ** 2 + (sy - y) ** 2;
       if (d < bd) { bd = d; best = i; }
@@ -366,9 +384,9 @@ async function init() {
       camera.getWorldDirection(camDir);
       plane.setFromNormalAndCoplanarPoint(camDir, V.set(P[c * 3], P[c * 3 + 1], P[c * 3 + 2]));
       E.grab(c, [P[c * 3], P[c * 3 + 1], P[c * 3 + 2]]);
-    } else if (e.button === 2 || e.shiftKey) {
-      drag.mode = "pan"; ctl.pan = true;
-    } else ctl.spin = true;
+    } else if (over || e.button === 2 || e.shiftKey) {
+      drag.mode = "pan"; ctl.pan = true; ctl.pvx = ctl.pvy = 0;    // on the letter: you carry it about
+    } else ctl.spin = true;                                        // off it: you turn it
     intro.classList.add("is-dragging");
   }
 
@@ -396,6 +414,7 @@ async function init() {
       ctl.pitchV = ctl.pitchV * 0.5 + Math.max(-8, Math.min(8, dp / dt)) * 0.5;
     } else if (drag.mode === "pan") {
       ctl.px += dx / vh; ctl.py -= dy / vh;
+      ctl.pvx = ctl.pvx * 0.5 + (dx / vh / dt) * 0.5; ctl.pvy = ctl.pvy * 0.5 - (dy / vh / dt) * 0.5;
     } else if (drag.mode === "cord") {
       const f = fingerAt(x, y);
       if (f) E.pull(f);
@@ -449,7 +468,7 @@ async function init() {
   function tick() {
     tau += H_STEP;
     hold(H_STEP); pose();
-    if (seq.on || E.rope.k <= 6) opening(H_STEP);
+    if (seq.on || E.rope.off) opening(H_STEP);
     E.step(H_STEP);
   }
   function frame(now) {
@@ -482,7 +501,7 @@ async function init() {
 
   function resetAll() {
     tau = 0; fA = 1;
-    Object.assign(ctl, { yaw: 0, yawV: OMEGA, pitch: 0, pitchV: 0, px: 0, py: 0, pvx: 0, pvy: 0, spin: false, pan: false });
+    Object.assign(ctl, { yaw: 0, yawV: OMEGA, pitch: 0, pitchV: 0, px: 0, py: 0, pvx: 0, pvy: 0, tx: 0, ty: 0, spin: false, pan: false });
     face.on = false;
     Object.assign(fall, { on: false, x: 0, y: 0, z: 0, vy: 0, rx: 0, vrx: 0, rz: 0, vrz: 0 });
     Object.assign(seq, { on: false, auto: null, U: -1 });
@@ -538,29 +557,14 @@ float vn(vec2 p) {
   vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(h12(i), h12(i + vec2(1, 0)), f.x), mix(h12(i + vec2(0, 1)), h12(i + vec2(1, 1)), f.x), f.y);
 }
-float rep(float x, float o, float P) { return mod(x - o + 0.5 * P, P) - 0.5 * P; }
-float line(float d) { return 1.0 - smoothstep(0.2, 0.9, abs(d)); }
 
 void main() {
   vec2 css = gl_FragCoord.xy / uDpr;
   vec2 size = uRes / uDpr;
-  vec2 c = css - 0.5 * size;
-  float S = min(size.x, size.y);
 
   // the sheet: off-white, faintly mottled
   vec3 paper = vec3(0.941, 0.949, 0.937);
   paper *= 0.989 + 0.016 * (vn(css / 230.0) * 0.6 + vn(css / 70.0) * 0.4);
-
-  // its printed grid, faint and a little uneven: single uprights, paired rules
-  float P = 0.78 * S, Q = 0.373 * S, g = 0.0;
-  g = max(g, line(rep(c.x, 0.13 * S, P)));
-  g = max(g, line(rep(c.x, 0.32 * S, P)));
-  g = max(g, line(rep(c.x, 0.39 * S, P)));
-  g = max(g, line(rep(c.x, 0.46 * S, P)));
-  g = max(g, line(rep(c.x, 0.65 * S, P)));
-  g = max(g, line(rep(c.y, -0.02 * S, Q)));
-  g = max(g, line(rep(c.y, 0.011 * S, Q)));
-  paper *= 1.0 - g * 0.05 * (0.55 + 0.9 * vn(css / 45.0));
 
   // dust
   float dust = step(0.99935, h12(floor(css) + 91.0));
@@ -828,29 +832,87 @@ function envelope({ gltf, ink, renderer }) {
   sealMesh.rotation.z = -0.18;
   sealPivot.add(sealMesh);
   env.add(sealPivot);
-  // torn off, it flies free: its own small rigid body, in the world
-  const seal = { free: false, v: new THREE.Vector3(), w: new THREE.Vector3(), home: [sealMesh.position.clone(), sealMesh.quaternion.clone(), sealMesh.scale.clone()] };
+  // the wax over the flap's edge cracks when the flap is lifted: the seal is
+  // drawn as two halves, split along a jagged line at the edge; the top half
+  // rides up with the flap, the lower one stays on the envelope
+  const ca = Math.cos(sealMesh.rotation.z), sa = Math.sin(sealMesh.rotation.z);
+  const CRACK = /* glsl */ `
+vec2 sp = vec2(${ca.toFixed(5)} * vRest.x - ${sa.toFixed(5)} * vRest.y, ${sa.toFixed(5)} * vRest.x + ${ca.toFixed(5)} * vRest.y) * ${sealK.toFixed(6)};
+float crack = ${(EDGE_Y - SY).toFixed(5)} + 0.0045 * sin(sp.x * 140.0 + 0.7) + 0.0025 * sin(sp.x * 330.0 + 2.1) + 0.0012 * sign(sin(sp.x * 610.0));
+if ((sp.y - crack) * uHalf < 0.0) discard;`;
+  const halfMat = (sign, base) => {
+    const prev = base.onBeforeCompile;
+    base.onBeforeCompile = (sh, r) => {
+      prev?.(sh, r);
+      sh.uniforms.uHalf = { value: sign };
+      if (!sh.vertexShader.includes("attribute vec3 rest;")) {
+        sh.vertexShader = sh.vertexShader
+          .replace("#include <common>", "#include <common>\nattribute vec3 rest;\nvarying vec3 vRest;")
+          .replace("#include <begin_vertex>", "#include <begin_vertex>\nvRest = rest;");
+        sh.fragmentShader = sh.fragmentShader.replace("#include <common>", "#include <common>\nvarying vec3 vRest;");
+      }
+      sh.fragmentShader = sh.fragmentShader
+        .replace("#include <common>", "#include <common>\nuniform float uHalf;")
+        .replace(/void main\(\) \{/, "void main() {\n" + CRACK);
+    };
+    base.customProgramCacheKey = () => "seal-half" + sign + (base.isMeshDepthMaterial ? "d" : "");
+    base.side = THREE.DoubleSide;                          // the broken face shows the wax inside
+    return base;
+  };
+  const sealMatB = sealMat.clone();
+  ink(sealMatB, sealK);
+  halfMat(1, sealMat); halfMat(-1, sealMatB);
+  keep(sealMatB);
+  const sealBot = new THREE.Mesh(sealGeo, sealMatB);
+  sealBot.scale.copy(sealMesh.scale); sealBot.position.copy(sealMesh.position); sealBot.rotation.copy(sealMesh.rotation);
+  sealBot.castShadow = sealBot.receiveShadow = true;
+  for (const [m, sign] of [[sealMesh, 1], [sealBot, -1]]) {
+    m.customDepthMaterial = keep(halfMat(sign, new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking })));
+  }
+  const sealPivotB = new THREE.Object3D();
+  sealPivotB.add(sealBot);
+  env.add(sealPivotB);
+  let cracked = false;
+  // and a few chips of wax that spring off as it goes
+  const chipGeo = keep(withRest(new THREE.IcosahedronGeometry(1, 0)));
+  const chipMat = ink(keep(new THREE.MeshStandardMaterial({ color: 0xc0574a, roughness: 0.35, metalness: 0 })), 0.01);
+  const chips = Array.from({ length: 6 }, (_, i) => {
+    const m = new THREE.Mesh(chipGeo, chipMat);
+    m.castShadow = true; m.visible = false; m.frustumCulled = false;
+    const r = mulberry(40 + i);
+    return { m, v: new THREE.Vector3(), w: new THREE.Vector3(), sx: 0.005 + 0.007 * r(), sy: 0.004 + 0.005 * r(), sz: 0.002 + 0.002 * r(), x: (r() - 0.5) * SEAL * 0.8, r };
+  });
   const qT = new THREE.Quaternion(), aT = new THREE.Vector3();
-  function ripSeal() {
-    if (seal.free) return;
-    seal.free = true;
-    env.parent.attach(sealMesh);
+  function crack() {
+    if (cracked) return;
+    cracked = true;
+    env.updateMatrixWorld(true);
     env.getWorldQuaternion(qT);
-    seal.v.set(0.5, 1.25, 1.4).applyQuaternion(qT).multiplyScalar(S);   // off the paper: out, up, a little right
-    seal.w.set(6, 2, -3.5).applyQuaternion(qT);                       // turning over as it goes
+    const scene = env.parent;
+    for (const c of chips) {
+      c.m.visible = true;
+      c.m.scale.set(c.sx, c.sy, c.sz).multiplyScalar(S);
+      c.m.position.set(SX + c.x, EDGE_Y + 0.004 * Math.sin(c.x * 140), backZ(SX + c.x, EDGE_Y) + 0.006).applyMatrix4(env.matrixWorld);
+      c.m.quaternion.copy(qT);
+      scene.add(c.m);
+      c.v.set((c.r() - 0.5) * 0.6, 0.3 + 0.6 * c.r(), 0.6 + 0.8 * c.r()).applyQuaternion(qT).multiplyScalar(S);
+      c.w.set(c.r() - 0.5, c.r() - 0.5, c.r() - 0.5).multiplyScalar(30);
+    }
   }
-  function sealStep(h) {
-    if (!seal.free) return;
-    seal.v.y -= G_LOCAL * S * 0.35 * h;
-    seal.v.multiplyScalar(Math.exp(-0.5 * h));
-    sealMesh.position.addScaledVector(seal.v, h);
-    const wl = seal.w.length();
-    if (wl > 1e-6) sealMesh.quaternion.premultiply(qT.setFromAxisAngle(aT.copy(seal.w).divideScalar(wl), wl * h));
+  function chipStep(h) {
+    if (!cracked) return;
+    for (const c of chips) {
+      if (!c.m.visible) continue;
+      c.v.y -= G_LOCAL * S * 0.6 * h;
+      c.m.position.addScaledVector(c.v, h);
+      const wl = c.w.length();
+      c.m.quaternion.premultiply(qT.setFromAxisAngle(aT.copy(c.w).divideScalar(wl), wl * h));
+      if (c.m.position.y < -2) c.m.visible = false;
+    }
   }
-  function sealReset() {
-    seal.free = false;
-    sealPivot.add(sealMesh);
-    sealMesh.position.copy(seal.home[0]); sealMesh.quaternion.copy(seal.home[1]); sealMesh.scale.copy(seal.home[2]);
+  function crackReset() {
+    cracked = false;
+    for (const c of chips) { c.m.visible = false; c.m.removeFromParent(); }
   }
 
   // ---- flap simulation (position based, along its depth) ------------------
@@ -911,58 +973,80 @@ function envelope({ gltf, ink, renderer }) {
   const cardGeo = keep(new THREE.PlaneGeometry(CW, CH, 14, 30));
   const cpos = cardGeo.attributes.position, cz = new Float32Array(cpos.count);
 
-  // ---- the cord: wound in a figure of eight, its loose end hanging --------
+  // ---- the cord: tied under the lower button, wound three times in a figure
+  // of eight round both stems, under their discs, its end hanging loose.
+  // All of it is simulated: it stays wound because the stems and discs hold
+  // it, and comes off only when its end is taken round the top button.
   const flapTop = (x, y) => y > EDGE_Y && Math.abs(x) < flapHalf(Math.min(HINGE - y, DF));
-  const onWax = (x, y) => !seal.free && (x - SX) ** 2 + (y - SY) ** 2 < (SEAL * 0.42) ** 2;
+  const onWax = (x, y) => (x - SX) ** 2 + (y - SY) ** 2 < (SEAL * 0.42) ** 2;
   function surfClosed(x, y) {
     if (onWax(x, y)) return backZ(x, y) + LIFT + SEAL_H * 0.8;
     return flapTop(x, y) ? backZ(x, y) + LIFT + 0.0035 * ((HINGE - y) / DF) ** 3 : backZ(x, y);
   }
   function surfOpen(x, y) { return y < BACK_TOP ? backZ(x, y) : y < HINGE ? 0 : -9; }
+  const STEM = RB * 0.72;        // what the cord winds round: the rivet's collar, close under the disc's rim
   const rope = (() => {
-    const mid = (YT + YB) / 2, d = (YT - YB) / 2 + RB * 0.55, w = RB * 2.7;
-    const dense = [[0, YT, 0]];
-    const TURNS = 1.5, steps = 600;
-    for (let i = 0; i <= steps; i++) {
-      const t = (i / steps) * TURNS * 2 * Math.PI, layer = Math.floor(t / (2 * Math.PI));
-      const spread = 1 + 0.1 * layer + 0.025 * Math.sin(t * 3.1);
-      dense.push([w * spread * Math.sin(t) * Math.cos(t) + 0.002 * (layer - 1), mid + d * Math.cos(t) * (1 + 0.03 * layer), layer]);
+    const pts = [];
+    const z0 = (x, y) => surfClosed(x, y) + RR;
+    const add = (x, y, z) => pts.push([x, y, z ?? z0(x, y)]);
+    const arc = (cy, r, a0, a1) => {
+      const n = Math.max(6, Math.ceil(Math.abs(a1 - a0) * r / 0.0012));
+      for (let i = 1; i <= n; i++) { const a = a0 + (a1 - a0) * i / n; add(r * Math.cos(a), cy + r * Math.sin(a)); }
+    };
+    const line = (x1, y1, wob) => {
+      const [x0, y0] = pts[pts.length - 1], n = Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 0.0015);
+      for (let i = 1; i <= n; i++) { const t = i / n; add(x0 + (x1 - x0) * t + wob * Math.sin(Math.PI * t), y0 + (y1 - y0) * t); }
+    };
+    // tied on under the lower disc
+    add(STEM + RR, YB);
+    let r = STEM + RR;
+    for (let w = 0; w < 3; w++) {
+      r = STEM + RR * (1.1 + 1.9 * w);                   // each turn lies outside the last, the outer ones past the rim
+      const wob = 0.002 * (w - 1);
+      line(-r, YT, wob);                                    // up across the middle,
+      arc(YT, r, Math.PI, 0);                               // over the top of the upper stem,
+      line(-r, YB, -wob);                                   // down across the middle,
+      arc(YB, r, Math.PI, 2 * Math.PI);                     // under the lower stem
     }
-    const tailFrom = dense.length - 1, end = dense[tailFrom];
-    for (let i = 1; i <= 60; i++) {
-      const a = i / 60;
-      dense.push([end[0] - 0.02 * a + 0.01 * Math.sin(a * Math.PI * 1.5), end[1] - 0.2 * a, 2]);
+    r += RR * 1.7;
+    line(-r, YT, 0.003);
+    arc(YT, r, Math.PI, -Math.PI / 2);                     // a last half turn and a bit round the top
+    // and the end, falling loose over the lower button and below the envelope
+    const tail = [[0.004, YT - 0.06], [0.006, YB + RB], [0.008, YB - RB], [0.0, YB - 0.12], [-0.012, YB - 0.22], [-0.004, YB - 0.3]];
+    for (const [x, y] of tail) {
+      const onDisc = Math.abs(y - YB) <= RB;
+      const [x0, y0] = pts[pts.length - 1], n = Math.ceil(Math.hypot(x - x0, y - y0) / 0.0015);
+      for (let i = 1; i <= n; i++) {
+        const t = i / n, xx = x0 + (x - x0) * t, yy = y0 + (y - y0) * t;
+        add(xx, yy, Math.abs(yy - YB) < RB + 0.004 ? backZ(xx, YB) + DISC_Z + 0.004 + RR : yy < -EH / 2 ? backZ(0, -EH / 2) + 0.02 : undefined);
+      }
     }
+    // even steps along it
     const cum = [0];
-    for (let i = 1; i < dense.length; i++) cum.push(cum[i - 1] + Math.hypot(dense[i][0] - dense[i - 1][0], dense[i][1] - dense[i - 1][1]));
-    const L = cum[cum.length - 1], seg = L / (M - 1);
-    const path = new Float32Array(M * 3);
-    let j = 0;
-    for (let i = 0; i < M; i++) {
+    for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1], pts[i][2] - pts[i - 1][2]));
+    const L = cum[cum.length - 1], seg = L / (M - 1), path = new Float32Array(M * 3);
+    for (let i = 0, j = 0; i < M; i++) {
       const s = i * seg;
       while (j < cum.length - 2 && cum[j + 1] < s) j++;
       const a = (s - cum[j]) / (cum[j + 1] - cum[j] || 1);
-      const x = dense[j][0] + (dense[j + 1][0] - dense[j][0]) * a, y = dense[j][1] + (dense[j + 1][1] - dense[j][1]) * a;
-      path[i * 3] = x; path[i * 3 + 1] = y; path[i * 3 + 2] = surfClosed(x, y) + RR + Math.min(dense[j][2], 1) * RR * 0.9;
+      for (let c = 0; c < 3; c++) path[i * 3 + c] = pts[j][c] + (pts[j + 1][c] - pts[j][c]) * a;
     }
-    const K_TAIL = Math.min(M - 2, Math.ceil(cum[tailFrom] / seg) - 2);
     return {
-      path, seg, K_TAIL, P: new Float32Array(M * 3), Q: new Float32Array(M * 3), side: new Int8Array(M),
-      k: K_TAIL, g: -1, finger: null, fx: [0, 0, 0], closed: true, anchor: [0, YT, 0],
+      path, seg, P: new Float32Array(M * 3), Q: new Float32Array(M * 3), side: new Int8Array(M),
+      g: -1, finger: null, fx: [0, 0, 0], closed: true, off: false, clear: 0, release: 0,
       end() { const P = this.P, o = (M - 1) * 3; return [P[o], P[o + 1], P[o + 2]]; },
     };
   })();
-  const K_TAIL = rope.K_TAIL;
 
   // envelope space ↔ world, for the cord, which lives in the world
-  const Mw = new THREE.Matrix4(), Mi = new THREE.Matrix4(), V = new THREE.Vector3();
+  const Mw = new THREE.Matrix4(), Mi = new THREE.Matrix4(), Mp = new THREE.Matrix4(), V = new THREE.Vector3();
   const toWorld = (x, y, z, out, o) => { V.set(x, y, z).applyMatrix4(Mw); out[o] = V.x; out[o + 1] = V.y; out[o + 2] = V.z; };
   let S = 0.4;                                                // the envelope's scale
   function ropeReset() {
-    Mw.copy(env.matrixWorld); Mi.copy(Mw).invert();
+    Mw.copy(env.matrixWorld); Mi.copy(Mw).invert(); Mp.copy(Mw);
     for (let i = 0; i < M; i++) toWorld(rope.path[i * 3], rope.path[i * 3 + 1], rope.path[i * 3 + 2], rope.P, i * 3);
     rope.Q.set(rope.P); rope.side.fill(1);
-    rope.k = K_TAIL; rope.g = -1; rope.finger = null; rope.closed = true;
+    Object.assign(rope, { g: -1, finger: null, closed: true, off: false, clear: 0, release: 0, auto: false });
   }
   function ropeLink(a, b, len, k, wa, wb) {
     const P = rope.P, ws = wa + wb;
@@ -984,86 +1068,156 @@ function envelope({ gltf, ink, renderer }) {
       else if (up < down) l[2] += up; else l[2] -= down;
       return true;
     }
-    if (hz < DISC_Z && r < 0.004 + RR) { l[0] = b[0] + dx / r * (0.004 + RR); l[1] = b[1] + dy / r * (0.004 + RR); return true; }
+    if (hz < DISC_Z && r < STEM + RR) { l[0] = b[0] + dx / r * (STEM + RR); l[1] = b[1] + dy / r * (STEM + RR); return true; }
     return false;
   }
   const BTN_B = [0, YB, BZB], BTN_T = [0, YT, backZ(0, YT) + LIFT], L3 = [0, 0, 0];
-  function collide(i, surf) {
-    const P = rope.P, Q = rope.Q, e = Mi.elements, w = Mw.elements;
-    const X = P[i * 3], Y = P[i * 3 + 1], Zw = P[i * 3 + 2];
-    const lx = e[0] * X + e[4] * Y + e[8] * Zw + e[12];
-    const ly = e[1] * X + e[5] * Y + e[9] * Zw + e[13];
-    const lz = e[2] * X + e[6] * Y + e[10] * Zw + e[14];
-    L3[0] = lx; L3[1] = ly; L3[2] = lz;
-    let hit = false;
-    if (Math.abs(lx) > EW / 2 + RR || Math.abs(ly) > EH / 2 + RR) {
-      rope.side[i] = lz > bow(lx, ly) ? 1 : -1;               // off the edge: remember which side it went
-    } else {
-      const top = surf(lx, ly) + RR, bottom = frontZ(lx, ly) - RR;
-      if (lz >= top) rope.side[i] = 1;
-      else if (lz <= bottom) rope.side[i] = -1;
-      else { L3[2] = rope.side[i] > 0 ? top : bottom; hit = true; }
-      if (rope.side[i] > 0 && Math.abs(lx) < RB + RR) {
-        if (aroundButton(BTN_B, L3)) hit = true;
-        if (rope.closed && aroundButton(BTN_T, L3)) hit = true;
+  const NSUB = 3;
+  // the cord in the envelope's space, for its collisions
+  const LX = new Float64Array(M * 3);
+  // the stems, against whole stretches of cord (a stretch is longer than a
+  // stem is thick, so testing only its ends would let it pass through)
+  function stems(wt) {
+    for (const b of [BTN_B, BTN_T]) {
+      // the top button lets go of it bit by bit as it is worked off
+      const R0 = (STEM + RR) * (b === BTN_T ? 1 - rope.release : 1), reach = (rope.seg + R0) ** 2;
+      if (b === BTN_T && (!rope.closed || R0 < RR)) continue;
+      for (let i = 0; i < M - 1; i++) {
+        const o = i * 3, q = o + 3;
+        const ax = LX[o] - b[0], ay = LX[o + 1] - b[1], bx = LX[q] - b[0], by = LX[q + 1] - b[1];
+        if (Math.min(ax * ax + ay * ay, bx * bx + by * by) > reach) continue;
+        if (Math.min(LX[o + 2], LX[q + 2]) - b[2] > DISC_Z) continue;     // over the disc: not round the stem
+        const dx = bx - ax, dy = by - ay, ll = dx * dx + dy * dy || 1e-12;
+        const t = clamp01(-(ax * dx + ay * dy) / ll), cx = ax + dx * t, cy = ay + dy * t, d = Math.hypot(cx, cy);
+        if (d >= R0) continue;
+        let nx, ny;
+        if (d > 1e-9) { nx = cx / d; ny = cy / d; } else { const l = Math.sqrt(ll); nx = -dy / l; ny = dx / l; }
+        const wa = wt(i), wb = wt(i + 1), den = wa * (1 - t) ** 2 + wb * t * t;
+        if (!den) continue;
+        const lam = (R0 - d) / den;
+        LX[o] += nx * wa * (1 - t) * lam; LX[o + 1] += ny * wa * (1 - t) * lam;
+        LX[q] += nx * wb * t * lam; LX[q + 1] += ny * wb * t * lam;
       }
     }
-    if (!hit) return;
-    P[i * 3] = w[0] * L3[0] + w[4] * L3[1] + w[8] * L3[2] + w[12];
-    P[i * 3 + 1] = w[1] * L3[0] + w[5] * L3[1] + w[9] * L3[2] + w[13];
-    P[i * 3 + 2] = w[2] * L3[0] + w[6] * L3[1] + w[10] * L3[2] + w[14];
-    for (let c = 0; c < 3; c++) Q[i * 3 + c] += (P[i * 3 + c] - Q[i * 3 + c]) * 0.22;   // friction: paper is rough
+  }
+  // keeps the cord out of the paper and the buttons; where it touches, the
+  // paper's grip slows it relative to the paper (which may be moving)
+  function collideAll(surf, wt) {
+    const P = rope.P, Q = rope.Q, e = Mi.elements, w = Mw.elements, wp = Mp.elements;
+    for (let i = 0; i < M; i++) {
+      const X = P[i * 3], Y = P[i * 3 + 1], Zw = P[i * 3 + 2];
+      LX[i * 3] = e[0] * X + e[4] * Y + e[8] * Zw + e[12];
+      LX[i * 3 + 1] = e[1] * X + e[5] * Y + e[9] * Zw + e[13];
+      LX[i * 3 + 2] = e[2] * X + e[6] * Y + e[10] * Zw + e[14];
+    }
+    stems(wt);
+    for (let i = 1; i < M; i++) {
+      L3[0] = LX[i * 3]; L3[1] = LX[i * 3 + 1]; L3[2] = LX[i * 3 + 2];
+      const lx = L3[0], ly = L3[1], lz = L3[2];
+      let touch = false;
+      if (Math.abs(lx) > EW / 2 + RR || Math.abs(ly) > EH / 2 + RR) {
+        rope.side[i] = lz > bow(lx, ly) ? 1 : -1;             // off the edge: remember which side it went
+      } else {
+        const top = surf(lx, ly) + RR, bottom = frontZ(lx, ly) - RR;
+        if (lz >= top) rope.side[i] = 1;
+        else if (lz <= bottom) rope.side[i] = -1;
+        else L3[2] = rope.side[i] > 0 ? top : bottom;
+        if (rope.side[i] > 0 && Math.abs(lx) < RB + RR) {
+          if (aroundButton(BTN_B, L3)) touch = true;
+          if (rope.closed && rope.release < 0.5 && aroundButton(BTN_T, L3)) touch = true;
+        }
+        touch = touch || L3[2] - top < RR * 0.6;
+      }
+      const x = L3[0], y = L3[1], z = L3[2];
+      for (let c = 0; c < 3; c++) {
+        const now = w[c] * x + w[4 + c] * y + w[8 + c] * z + w[12 + c];
+        if (touch) {
+          // the paper under it, and how far that moved this step: cotton grips it
+          const was = wp[c] * x + wp[4 + c] * y + wp[8 + c] * z + wp[12 + c];
+          const vs = (now - was) / NSUB, v = now - Q[i * 3 + c];
+          Q[i * 3 + c] = now - (vs + (v - vs) * 0.4);
+        }
+        P[i * 3 + c] = now;
+      }
+    }
+  }
+  // the cord touching itself: turns lie beside and over each other
+  const HS = 4096, head = new Int32Array(HS), next = new Int32Array(M);
+  function selfCollide() {
+    const P = rope.P, d0 = 2 * RR * S * 0.95, inv = 1 / d0;
+    head.fill(-1);
+    const key = (x, y, z) => ((x * 73856093) ^ (y * 19349663) ^ (z * 83492791)) & (HS - 1);
+    for (let i = 0; i < M; i++) {
+      const k = key(Math.floor(P[i * 3] * inv), Math.floor(P[i * 3 + 1] * inv), Math.floor(P[i * 3 + 2] * inv));
+      next[i] = head[k]; head[k] = i;
+    }
+    for (let i = 1; i < M; i++) {
+      const cx = Math.floor(P[i * 3] * inv), cy = Math.floor(P[i * 3 + 1] * inv), cz = Math.floor(P[i * 3 + 2] * inv);
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) {
+        for (let j = head[key(cx + a, cy + b, cz + c)]; j >= 0; j = next[j]) {
+          if (j <= i + 2 || j === rope.g) continue;
+          const dx = P[j * 3] - P[i * 3], dy = P[j * 3 + 1] - P[i * 3 + 1], dz = P[j * 3 + 2] - P[i * 3 + 2];
+          const d = Math.hypot(dx, dy, dz);
+          if (d >= d0 || d < 1e-9) continue;
+          const e = (d0 - d) / d * 0.5, wi = i === rope.g ? 0 : 1;
+          P[i * 3] -= dx * e * wi; P[i * 3 + 1] -= dy * e * wi; P[i * 3 + 2] -= dz * e * wi;
+          P[j * 3] += dx * e; P[j * 3 + 1] += dy * e; P[j * 3 + 2] += dz * e;
+        }
+      }
+    }
   }
   // the cord: position based, in small steps so it stays the length it is
   // (no rubber), limp as cotton, damped only by the air
-  const NS = 5;
   function ropeStep(h) {
-    const { P, Q, path } = rope;
-    const k = rope.k, g = rope.g, hs = h / NS;
-    const seg = rope.seg * S, grav = G_LOCAL * S * hs * hs, damp = Math.exp(-0.9 * hs);
-    // the wound part rides the envelope
-    for (let i = 0; i < k; i++) {
-      if (i === 0 && !rope.closed) toWorld(rope.anchor[0], rope.anchor[1], rope.anchor[2], P, 0);
-      else toWorld(path[i * 3], path[i * 3 + 1], path[i * 3 + 2], P, i * 3);
-      Q[i * 3] = P[i * 3]; Q[i * 3 + 1] = P[i * 3 + 1]; Q[i * 3 + 2] = P[i * 3 + 2];
-    }
-    // a hand can only take it as far as the cord reaches
-    const f = rope.finger;
-    if (g >= 0 && k > 0) {
-      const a = (k - 1) * 3, reach = (g - k + 1) * seg;
-      const dx = f[0] - P[a], dy = f[1] - P[a + 1], dz = f[2] - P[a + 2], d = Math.hypot(dx, dy, dz);
-      if (d > reach) { const s = reach / d; f[0] = P[a] + dx * s; f[1] = P[a + 1] + dy * s; f[2] = P[a + 2] + dz * s; }
-    }
+    const { P, Q, path } = rope, g = rope.g, hs = h / NSUB;
+    const seg = rope.seg * S, grav = G_LOCAL * S * hs * hs, damp = Math.exp(-0.8 * hs);
+    // tied on: the first stitch rides the envelope
+    toWorld(path[0], path[1], path[2], P, 0);
+    Q[0] = P[0]; Q[1] = P[1]; Q[2] = P[2];
     const surf = rope.closed ? surfClosed : surfOpen;
-    const kf = 1 - Math.exp(-hs * 45), w = (i) => (i < k || i === g ? 0 : 1);
-    for (let s = 0; s < NS; s++) {
-      for (let i = k; i < M; i++) {
-        if (i === g) continue;
+    const w = (i) => (i === 0 ? 0 : i === g ? 0.15 : 1);
+    const f = rope.finger, kf = 1 - Math.exp(-hs * 40);
+    for (let s = 0; s < NSUB; s++) {
+      for (let i = 1; i < M; i++) {
         const o = i * 3;
         const vx = (P[o] - Q[o]) * damp, vy = (P[o + 1] - Q[o + 1]) * damp, vz = (P[o + 2] - Q[o + 2]) * damp;
         Q[o] = P[o]; Q[o + 1] = P[o + 1]; Q[o + 2] = P[o + 2];
         P[o] += vx; P[o + 1] += vy - grav; P[o + 2] += vz;
       }
       if (g >= 0) {
-        const fx = rope.fx, o = g * 3;
-        for (let c = 0; c < 3; c++) { fx[c] += (f[c] - fx[c]) * kf; Q[o + c] = P[o + c]; P[o + c] = fx[c]; }
+        // the hand: it draws its stitch after it, but the cord can hold it back
+        const o = g * 3, fx = rope.fx;
+        for (let c = 0; c < 3; c++) { fx[c] += (f[c] - fx[c]) * kf; P[o + c] += (fx[c] - P[o + c]) * 0.6; }
       }
-      const k0 = Math.max(k - 1, 0);
-      if (s & 1) for (let i = M - 2; i >= k0; i--) ropeLink(i, i + 1, seg, 1, w(i), w(i + 1));
-      else for (let i = k0; i < M - 1; i++) ropeLink(i, i + 1, seg, 1, w(i), w(i + 1));
-      for (let i = k0; i < M - 2; i++) ropeLink(i, i + 2, seg * 2, 0.06, w(i), w(i + 2));
-      for (let i = k; i < M; i++) if (i !== g) collide(i, surf);
+      for (let it = 0; it < 1; it++) {
+        for (let i = 0; i < M - 1; i++) ropeLink(i, i + 1, seg, 1, w(i), w(i + 1));
+        for (let i = M - 2; i >= 0; i--) ropeLink(i, i + 1, seg, 1, w(i), w(i + 1));
+      }
+      for (let i = 0; i < M - 2; i++) ropeLink(i, i + 2, seg * 2, 0.04, w(i), w(i + 2));
+      // never further from the knot than the cord is long
+      for (let i = 2; i < M; i++) {
+        const dx = P[i * 3] - P[0], dy = P[i * 3 + 1] - P[1], dz = P[i * 3 + 2] - P[2], d = Math.hypot(dx, dy, dz), lim = i * seg;
+        if (d > lim) { const k = lim / d; P[i * 3] = P[0] + dx * k; P[i * 3 + 1] = P[1] + dy * k; P[i * 3 + 2] = P[2] + dz * k; }
+      }
+      collideAll(surf, w);
     }
-    // pulled taut from where it leaves the buttons, it slips round them
-    if (g >= 0 && k > 1) {
-      const a = (k - 1) * 3, o = g * 3;
-      const d = Math.hypot(P[o] - P[a], P[o + 1] - P[a + 1], P[o + 2] - P[a + 2]);
-      if (d > (g - k + 1) * seg * 0.97) rope.k = k - 1;
+    selfCollide();
+    if (g >= 0 && rope.closed && !rope.auto) {
+      // pulled against the button, it works its way off it
+      const o = g * 3, lag = Math.hypot(f[0] - P[o], f[1] - P[o + 1], f[2] - P[o + 2]);
+      if (lag > 0.03 * S) rope.release = Math.min(rope.release + h * 0.9, 1);
+    }
+    // off the top button once it has let go and the cord has left it
+    if (rope.closed && !rope.off) {
+      rope.clear = rope.release >= 1 ? rope.clear + h : 0;
+      if (rope.clear > 0.12) rope.off = true;
     }
   }
+  // settle it where it lies before anyone sees it
+  function ropeSettle(seconds) { for (let t = 0; t < seconds; t += 1 / 240) ropeStep(1 / 240); }
 
   // the cord's mesh: a smooth cord swept through the particles, in world space
-  const RS = 8, SUB = 2, NR = (M - 1) * SUB + 1;
+  const RS = 10, SUB = 3, NR = (M - 1) * SUB + 1;
   const ropeGeo = keep(new THREE.BufferGeometry());
   const rpos = new Float32Array(NR * (RS + 1) * 3), rnor = new Float32Array(NR * (RS + 1) * 3), rrest = new Float32Array(NR * (RS + 1) * 3), ridx = [];
   const C = new Float32Array(NR * 3);
@@ -1075,7 +1229,23 @@ function envelope({ gltf, ink, renderer }) {
   ropeGeo.setAttribute("normal", new THREE.BufferAttribute(rnor, 3));
   ropeGeo.setAttribute("rest", new THREE.BufferAttribute(rrest, 3));
   ropeGeo.setIndex(ridx);
-  const ropeMesh = new THREE.Mesh(ropeGeo, ink(keep(new THREE.MeshStandardMaterial({ color: 0x4a3d31, roughness: 0.95, metalness: 0 })), "world"));
+  const ropeMat = ink(keep(new THREE.MeshStandardMaterial({ color: 0x7d6c56, roughness: 0.9, metalness: 0 })), "world");
+  // its three twisted strands, as light and shade spiralling along it
+  const twist = { uRR: { value: 0.001 }, uLay: { value: 0.005 } };
+  {
+    const base = ropeMat.onBeforeCompile;
+    ropeMat.onBeforeCompile = (sh, r) => {
+      base(sh, r);
+      Object.assign(sh.uniforms, twist);
+      sh.fragmentShader = sh.fragmentShader
+        .replace("uniform float uCell;", "uniform float uCell, uRR, uLay;")
+        .replace("float inkLum = dot(gl_FragColor.rgb, vec3(0.2126, 0.7152, 0.0722));", `float inkLum = dot(gl_FragColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+float strand = fract(3.0 * vRest.y / (6.2832 * uRR) + vRest.x / uLay);
+inkLum *= 0.62 + 0.38 * smoothstep(0.0, 0.4, strand) * smoothstep(1.0, 0.6, strand);`);
+    };
+    ropeMat.customProgramCacheKey = () => "ink-cord";
+  }
+  const ropeMesh = new THREE.Mesh(ropeGeo, ropeMat);
   ropeMesh.castShadow = ropeMesh.receiveShadow = true;
   ropeMesh.frustumCulled = false;
   function ropeRest() {
@@ -1085,6 +1255,7 @@ function envelope({ gltf, ink, renderer }) {
       rrest[k * 3] = (i / SUB) * rope.seg * S; rrest[k * 3 + 1] = (r % RS) / RS * Math.PI * 2 * rr; rrest[k * 3 + 2] = 0;
     }
     ropeGeo.attributes.rest.needsUpdate = true;
+    twist.uRR.value = rr; twist.uLay.value = rr * 2 * 2.6;
   }
   const T_ = new THREE.Vector3(), N_ = new THREE.Vector3(), B_ = new THREE.Vector3(), up = new THREE.Vector3();
   function sweepRope() {
@@ -1147,31 +1318,29 @@ function envelope({ gltf, ink, renderer }) {
     flapGeo.computeVertexNormals();
     pinTo(topPivot, TOP_ROW, 0);
     pinTo(sealPivot, SEAL_ROW, SX);
+    if (!cracked) pinTo(sealPivotB, SEAL_ROW, SX);           // once cracked, the lower half stays put
     sweepRope();
     placeCard();
   }
   function step(h) {
+    Mp.copy(Mw);
     Mw.copy(env.matrixWorld); Mi.copy(Mw).invert();
     // gravity, as the envelope feels it, for the flap
     V.set(0, -1, 0).transformDirection(Mi);
     sim.gu = V.y; sim.gz = V.z;
     flapStep(h);
-    // the cord is tied under the top button, which rides on the flap
     pinTo(topPivot, TOP_ROW, 0);
-    const c = Math.cos(topPivot.rotation.x), s = Math.sin(topPivot.rotation.x), oz = RR + 0.0006;
-    rope.anchor[0] = 0;
-    rope.anchor[1] = topPivot.position.y + topOffY * c - oz * s;
-    rope.anchor[2] = topPivot.position.z + topOffY * s + oz * c;
     ropeStep(h);
-    sealStep(h);
+    chipStep(h);
   }
 
   const api = {
-    env, ropeMesh, sim, rope, K_TAIL, step, place, cardGeo, cardMesh: null,
+    env, ropeMesh, sim, rope, step, place, cardGeo, cardMesh: null,
     cardFree: false, cardSlide: 0, cardFlat: 1,
-    solid: [body, flapOut, sealMesh],
-    reset() { flapReset(); ropeReset(); sealReset(); },
-    ripSeal,
+    solid: [body, flapOut, sealMesh, sealBot],
+    topZ: BTN_T[2] + DISC_Z,
+    reset() { flapReset(); ropeReset(); ropeSettle(1.5); crackReset(); },
+    crack,
     grab(i, at) { rope.g = i; rope.finger = at.slice(); rope.fx = at.slice(); },
     pull(at) { if (rope.g >= 0) rope.finger = at.slice(); },
     letGo() { rope.g = -1; rope.finger = null; },
